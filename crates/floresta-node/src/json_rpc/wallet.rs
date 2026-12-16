@@ -89,8 +89,8 @@ impl<Blockchain: RpcChain> WalletRpc for RpcImpl<Blockchain> {
     // loaddescriptor
     async fn load_descriptor(&self, descriptor: String) -> Result<bool, JsonRpcError> {
         let addresses = self.wallet.push_descriptor(&descriptor)?;
-        info!("Descriptor pushed: {descriptor}");
-        debug!("Rescanning with block filters for addresses: {addresses:?}");
+        info!("Descriptor loaded");
+        debug!("Rescanning block filters for {} addresses", addresses.len());
 
         let addresses = self.wallet.get_cached_addresses()?;
         let wallet = self.wallet.clone();

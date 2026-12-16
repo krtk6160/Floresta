@@ -917,9 +917,9 @@ impl Florestad {
         // Add the configured descriptors and addresses to the wallet
         for descriptor in self.get_descriptors() {
             match wallet.push_descriptor(&descriptor) {
-                Ok(_) => info!("Added descriptor to wallet: {descriptor}"),
+                Ok(_) => info!("Added descriptor to wallet"),
                 Err(WatchOnlyError::DuplicateDescriptor { descriptor: _ }) => {
-                    warn!("Descriptor already exists in wallet, skipping: {descriptor}");
+                    warn!("Descriptor already exists in wallet, skipping");
                 }
                 Err(e) => {
                     return Err(FlorestadError::from(e));
@@ -929,10 +929,10 @@ impl Florestad {
 
         for xpub in self.get_xpubs() {
             match wallet.push_xpub(&xpub, self.config.network) {
-                Ok(()) => info!("Added xpubs to wallet: {xpub}"),
-                Err(WatchOnlyError::DuplicateDescriptor { descriptor: _ }) => warn!(
-                    "Descriptor for the provided XPUB already exists in the wallet. Skipping: {xpub}"
-                ),
+                Ok(()) => info!("Added xpub to wallet"),
+                Err(WatchOnlyError::DuplicateDescriptor { descriptor: _ }) => {
+                    warn!("Descriptor for the provided XPUB already exists in the wallet. Skipping")
+                }
                 Err(e) => return Err(FlorestadError::from(e)),
             }
         }
