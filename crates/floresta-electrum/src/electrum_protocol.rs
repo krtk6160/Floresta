@@ -636,8 +636,8 @@ impl<Blockchain: BlockchainInterface> ElectrumServer<Blockchain> {
                     }
                 });
 
-                info!("Catching up with addresses {:?}", self.addresses_to_scan);
                 let addresses: Vec<_> = mem::take(&mut self.addresses_to_scan);
+                info!("Catching up with {} addresses", addresses.len());
                 self.rescan_for_addresses(addresses).await?;
             }
         }
