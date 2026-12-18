@@ -334,7 +334,7 @@ async fn json_rpc_request(
             .expect(HTTP_RESPONSE_EXPECT);
     };
 
-    debug!("Received JSON-RPC request: {req:?}");
+    debug!("Received JSON-RPC request: method={}", req.method);
 
     let id = req.id.clone();
     let method_res = handle_json_rpc_request(req, state.clone()).await;
