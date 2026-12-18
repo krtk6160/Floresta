@@ -6,6 +6,8 @@ use core::net::IpAddr;
 use core::net::Ipv4Addr;
 use core::net::SocketAddr;
 use std::fs;
+use std::io;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -48,6 +50,7 @@ use rcgen::BasicConstraints;
 use rcgen::CertificateParams;
 use rcgen::IsCa;
 use rcgen::KeyPair;
+use tempfile::NamedTempFile;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tokio::task;
@@ -1081,15 +1084,23 @@ impl Florestad {
             .self_signed(&tls_key_pair)
             .map_err(FlorestadError::CouldNotGenerateSelfSignedCert)?;
 
-        // Create files
-        fs::write(&tls_key_path, tls_key_pair.serialize_pem()).map_err(|err| {
-            FlorestadError::CouldNotWriteFile(tls_key_path.as_ref().to_path_buf(), err)
-        })?;
+        let tls_key_path = tls_key_path.as_ref();
+        Self::write_private_key(tls_key_path, &tls_key_pair)
+            .map_err(|err| FlorestadError::CouldNotWriteFile(tls_key_path.to_path_buf(), err))?;
 
         fs::write(&tls_cert_path, certificate.pem()).map_err(|err| {
             FlorestadError::CouldNotWriteFile(tls_cert_path.as_ref().to_path_buf(), err)
         })?;
 
+        Ok(())
+    }
+
+    fn write_private_key(path: &Path, key: &KeyPair) -> io::Result<()> {
+        // NamedTempFile starts with mode 0600 on Unix. Replacing the old file
+        // also avoids reusing its permissions when regenerating a key.
+        let mut file = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        file.write_all(key.serialize_pem().as_bytes())?;
+        file.persist(path)?;
         Ok(())
     }
 
@@ -1142,5 +1153,38 @@ impl From<Config> for Florestad {
             cookie_path: OnceLock::new(),
             config_file: OnceLock::new(),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use bitcoin::Network;
+
+    use super::Florestad;
+
+    #[test]
+    fn generated_tls_key_is_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let tls = dir.path().join("tls");
+        fs::create_dir(&tls).unwrap();
+        let key = tls.join("key.pem");
+        let cert = tls.join("cert.pem");
+        let node = Florestad::new(Network::Regtest, dir.path());
+        let generate_and_check = || {
+            Florestad::generate_self_signed_certificate(&key, &cert, vec!["localhost".into()])
+                .unwrap();
+            assert_eq!(
+                fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            node.create_tls_config(dir.path()).unwrap();
+        };
+
+        generate_and_check();
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+        generate_and_check();
     }
 }
