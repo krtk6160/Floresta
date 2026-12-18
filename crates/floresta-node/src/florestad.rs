@@ -5,7 +5,10 @@ use core::net::IpAddr;
 #[cfg(feature = "metrics")]
 use core::net::Ipv4Addr;
 use core::net::SocketAddr;
+use std::ffi::OsString;
 use std::fs;
+use std::io;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -1081,14 +1084,49 @@ impl Florestad {
             .self_signed(&tls_key_pair)
             .map_err(FlorestadError::CouldNotGenerateSelfSignedCert)?;
 
-        // Create files
-        fs::write(&tls_key_path, tls_key_pair.serialize_pem()).map_err(|err| {
-            FlorestadError::CouldNotWriteFile(tls_key_path.as_ref().to_path_buf(), err)
-        })?;
+        let tls_key_path = tls_key_path.as_ref();
+        Self::write_private_key(tls_key_path, &tls_key_pair)
+            .map_err(|err| FlorestadError::CouldNotWriteFile(tls_key_path.to_path_buf(), err))?;
 
         fs::write(&tls_cert_path, certificate.pem()).map_err(|err| {
             FlorestadError::CouldNotWriteFile(tls_cert_path.as_ref().to_path_buf(), err)
         })?;
+
+        Ok(())
+    }
+
+    fn write_private_key(path: &Path, key: &KeyPair) -> io::Result<()> {
+        let mut tmp = OsString::from(path);
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+
+        // Clear a stale tmp file or planted symlink before creating a fresh 0600 file.
+        match fs::remove_file(&tmp) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+
+        let mut file = opts.open(&tmp)?;
+        if let Err(err) = file.write_all(key.serialize_pem().as_bytes()) {
+            drop(file);
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        drop(file);
+
+        if let Err(err) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
 
         Ok(())
     }
@@ -1142,5 +1180,62 @@ impl From<Config> for Florestad {
             cookie_path: OnceLock::new(),
             config_file: OnceLock::new(),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    use bitcoin::Network;
+
+    use super::Florestad;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("floresta-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn generated_tls_key_is_owner_only() {
+        let dir = TempDir::new("tls-key-perms");
+        let tls = dir.0.join("tls");
+        fs::create_dir(&tls).unwrap();
+        let key = tls.join("key.pem");
+        let cert = tls.join("cert.pem");
+        let node = Florestad::new(Network::Regtest, &dir.0);
+        let generate_and_check = || {
+            Florestad::generate_self_signed_certificate(&key, &cert, vec!["localhost".into()])
+                .unwrap();
+            assert_eq!(
+                fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            node.create_tls_config(&dir.0).unwrap();
+        };
+
+        generate_and_check();
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+        generate_and_check();
+
+        let key_tmp = tls.join("key.pem.tmp");
+        fs::write(&key_tmp, "stale").unwrap();
+        fs::set_permissions(&key_tmp, fs::Permissions::from_mode(0o644)).unwrap();
+        generate_and_check();
+        assert!(!key_tmp.exists());
     }
 }
